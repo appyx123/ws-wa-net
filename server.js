@@ -1,13 +1,25 @@
 const express = require('express');
 const { Client, LocalAuth } = require('whatsapp-web.js');
 const qrcode = require('qrcode-terminal');
+const { formatWaNumber, verifyBearerToken, nextBackoffMs } = require('./lib/helpers');
 
 const app = express();
-const PORT = process.env.PORT || 3000;
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
+const WA_TOKEN = process.env.WA_TOKEN || '';
+
+if (process.env.NODE_ENV === 'production' && !WA_TOKEN) {
+    console.error('[WhatsApp Gateway] FATAL: WA_TOKEN wajib diset saat NODE_ENV=production.');
+    process.exit(1);
+}
+
+if (!WA_TOKEN) {
+    console.warn('[WhatsApp Gateway] WARNING: WA_TOKEN belum diset; /send-message terbuka tanpa autentikasi.');
+}
 
 app.use(express.json());
 
-// Inisialisasi WhatsApp Client dengan sesi persisten & webVersionCache stabil
+// Inisialisasi WhatsApp Client dengan sesi persisten
 const client = new Client({
     authStrategy: new LocalAuth({
         dataPath: './.wwebjs_auth'
@@ -28,6 +40,28 @@ const client = new Client({
 });
 
 let isReady = false;
+let reconnectAttempts = 0;
+let reconnectTimer = null;
+
+function scheduleReconnect(reason) {
+    if (reconnectTimer) {
+        return;
+    }
+
+    const delayMs = nextBackoffMs(reconnectAttempts);
+    reconnectAttempts += 1;
+    console.log(`[WhatsApp Bot] Reconnect attempt #${reconnectAttempts} dalam ${delayMs / 1000}s (reason: ${reason})...`);
+
+    reconnectTimer = setTimeout(async () => {
+        reconnectTimer = null;
+        try {
+            await client.initialize();
+        } catch (err) {
+            console.error('[WhatsApp Bot] Gagal initialize ulang:', err.message);
+            scheduleReconnect('initialize_error');
+        }
+    }, delayMs);
+}
 
 // Event ketika QR Code dihasilkan untuk dipindai (login)
 client.on('qr', (qr) => {
@@ -43,6 +77,11 @@ client.on('authenticated', () => {
 // Event saat bot siap digunakan
 client.on('ready', () => {
     isReady = true;
+    reconnectAttempts = 0;
+    if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+    }
     console.log('[WhatsApp Bot] Client siap mengirim dan menerima pesan.');
 });
 
@@ -50,28 +89,26 @@ client.on('ready', () => {
 client.on('disconnected', (reason) => {
     isReady = false;
     console.log('[WhatsApp Bot] Client terputus:', reason);
-    client.initialize();
+    scheduleReconnect(reason);
 });
 
-/**
- * Format nomor telepon ke format WhatsApp (@c.us)
- */
-function formatWaNumber(number) {
-    let cleaned = String(number).replace(/[^0-9]/g, '');
-
-    if (cleaned.startsWith('0')) {
-        cleaned = '62' + cleaned.slice(1);
+function requireAuth(req, res, next) {
+    if (!WA_TOKEN) {
+        return next();
     }
 
-    if (!cleaned.endsWith('@c.us')) {
-        cleaned = cleaned + '@c.us';
+    if (!verifyBearerToken(req.headers.authorization, WA_TOKEN)) {
+        return res.status(401).json({
+            status: 'error',
+            message: 'Unauthorized.'
+        });
     }
 
-    return cleaned;
+    return next();
 }
 
 /**
- * Endpoint Cek Status Bot
+ * Endpoint Cek Status Bot (terbuka untuk health check & dashboard internal)
  */
 app.get('/status', (req, res) => {
     res.json({
@@ -83,10 +120,11 @@ app.get('/status', (req, res) => {
 
 /**
  * Endpoint Utama: Kirim Pesan WhatsApp
+ * Header: Authorization: Bearer <WA_TOKEN> (wajib bila WA_TOKEN diset)
  * Body JSON: { "number": "081234567890", "message": "Pesan teks" }
  */
-app.post('/send-message', async (req, res) => {
-    const { number, message } = req.body;
+app.post('/send-message', requireAuth, async (req, res) => {
+    const { number, message } = req.body || {};
 
     if (!number || !message) {
         return res.status(400).json({
@@ -150,9 +188,12 @@ app.post('/send-message', async (req, res) => {
 });
 
 // Jalankan HTTP Server
-app.listen(PORT, () => {
-    console.log(`[WhatsApp Gateway] Server berjalan di http://127.0.0.1:${PORT}`);
+app.listen(PORT, HOST, () => {
+    console.log(`[WhatsApp Gateway] Server berjalan di http://${HOST}:${PORT}`);
 });
 
 // Inisialisasi WhatsApp client
-client.initialize();
+client.initialize().catch((err) => {
+    console.error('[WhatsApp Bot] Gagal initialize awal:', err.message);
+    scheduleReconnect('initial_error');
+});
