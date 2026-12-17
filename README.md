@@ -13,7 +13,7 @@ cp .env.example .env
 
 Variabel utama:
 - `NODE_ENV` — set `production` (mewajibkan `WA_TOKEN` terisi saat startup)
-- `HOST` — gunakan IP Tailscale `stb` (mis. `100.68.249.96`) agar hanya peer Tailscale (Fly.io) yang dapat mengakses, atau `0.0.0.0` untuk LAN + Tailscale
+- `HOST` — gunakan IP Tailscale `stb` (mis. `100.64.0.10`) agar hanya peer Tailscale (Fly.io) yang dapat mengakses, atau `0.0.0.0` untuk LAN + Tailscale
 - `PORT` — default `3000`
 - `WA_TOKEN` — Bearer token proteksi `POST /send-message`
 - `PUPPETEER_EXECUTABLE_PATH` — path Chromium sistem ARM64 (`/usr/bin/chromium`)
